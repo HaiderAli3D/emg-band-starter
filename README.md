@@ -252,6 +252,27 @@ upper arm, the two addresses are swapped: swap `HAND_ADDR` and `BICEP_ADDR` in
 
 `test_imu` still works as a plain wiring check.
 
+## 7. Demo game
+
+Gesture Blaster: targets labelled FIST, SPREAD, INDEX, MIDDLE or RING drift
+down the screen. Hold the matching gesture for about 0.3 s to blast the lowest
+one of that kind (+10). Shake your hand for a bomb that clears the screen (then
+it recharges for 8 s). A target that reaches the red line costs a life; after 3
+the game is over: press R or make a fist to restart. The bar at the bottom shows
+the gesture the band sees right now and how sure it is.
+
+1. Calibrate the gestures first: `python tools/pinch.py`, press g, follow the prompts.
+2. Close pinch.py and plot.py (only one program can use the serial port).
+3. Double-click `Play EMG Game.bat` (or run `python tools/game.py`). Esc quits.
+
+Without a calibration (`pinch_model.json`) the game still runs, using only the
+board's clench (as FIST) and shake. No board, or want to try it without one?
+`python tools/game.py --keyboard`: keys 1 to 5 are index, middle, ring, fist and
+spread, space is the shake bomb. It switches to keyboard mode by itself if no
+board is found or the port is busy. Pinches are hard to tell apart, so FIST and
+SPREAD targets come more often; change `TARGET_MIX` at the top of
+`tools/game.py` to change the mix.
+
 ## If something's wrong
 
 | What you see | Fix |
