@@ -49,12 +49,25 @@ SMOOTH = 0.25            # 0..1, higher = follows faster (per 20 ms step)
 MARGIN_DEG = 5.0         # stay this far inside each joint's calibrated range
 GRIP_RATE = 120.0        # gripper % per second while fist / spread is held
 GRIP_PROB = 0.35         # fist or spread counts at this probability (forgiving)
-POSE_S = 4.0             # each motion calibration pose: get there, then hold
+# Motion calibration: each pose has three phases. READY shows what comes next,
+# MOVE is the time to get there, HOLD records (keep still).
+READY_S, MOVE_S, HOLD_S = 2.0, 2.5, 2.0
+FIRST_READY_S = 4.0      # longer before the very first pose
+# name, title, what to do, drawing: (upper arm deg forward from hanging down,
+# forearm deg up from horizontal, thumb up?)
 POSES = [
-    ("start", "START POSE: upper arm by your side, elbow bent 90 deg (forearm forward),\nhand flat, palm DOWN. Hold still."),
-    ("shoulder", "SHOULDER: keep the elbow bent and raise your whole upper arm\nforward about 45 deg. Hold."),
-    ("elbow", "ELBOW: upper arm back by your side, now raise your forearm UP\nabout 45 deg, hand in line with it. Hold."),
-    ("wrist", "WRIST: back to the start pose, then twist your hand so the\nthumb points UP (palm facing in). Hold."),
+    ("start", "START POSE",
+     "Upper arm hanging by your side.  Elbow bent 90 deg: forearm points straight forward.  Palm DOWN.",
+     (0, 0, False)),
+    ("shoulder", "RAISE YOUR UPPER ARM",
+     "From the start pose, lift your whole upper arm forward about 45 deg.  Keep the elbow at 90 deg.",
+     (45, 45, False)),
+    ("elbow", "RAISE YOUR FOREARM",
+     "Upper arm back down by your side.  Now lift your forearm up about 45 deg (bend the elbow more).",
+     (0, 45, False)),
+    ("wrist", "TWIST YOUR HAND",
+     "Back to the start pose.  Then twist your hand so the THUMB points UP (palm facing inwards).",
+     (0, 0, True)),
 ]
 
 
@@ -181,12 +194,15 @@ class App:
         self.cmd = dict(start)                  # what we actually send (rate limited)
         self.neutral = {j: 0.0 for j in JOINTS} # the arm's pose for your start pose
         root.title("EMG Robot Arm")
-        self.text = tk.Label(root, font=("Segoe UI", 15, "bold"), justify="left", anchor="w",
-                             bg="#14141f", fg="white", width=70, height=4)
+        self.text = tk.Label(root, font=("Segoe UI", 16, "bold"), justify="left", anchor="w",
+                             bg="#14141f", fg="white", height=4, wraplength=820)
+        self.canvas = tk.Canvas(root, width=900, height=300, bg="#14141f", highlightthickness=0)
+        self.done_msg = ""
         self.info = tk.Label(root, font=("Consolas", 12), justify="left", anchor="w",
                              bg="#14141f", fg="#9cf", width=78, height=12)
-        self.text.pack(fill="x")
-        self.info.pack(fill="x")
+        self.text.pack(fill="x", padx=12, pady=(10, 0))
+        self.canvas.pack()
+        self.info.pack(fill="x", padx=12)
         root.configure(bg="#14141f")
         root.bind("<KeyPress>", self.on_key)
         root.protocol("WM_DELETE_WINDOW", self.quit)
@@ -237,6 +253,7 @@ class App:
         elif k.lower() == "m":
             self.running = False
             self.cal = (0, time.monotonic(), [])
+            self.done_msg = ""
         elif self.motion and k in "1234":
             j = (JOINTS + ["gripper"])[int(k) - 1]
             self.motion["sign"][j] *= -1
@@ -246,15 +263,23 @@ class App:
             self.save_motion()
 
     def calibrate_step(self, hand_g, bicep_g):
+        """Returns (headline, colour, pose drawing, progress 0..1)."""
         i, t0, samples = self.cal
-        name, prompt = POSES[i]
-        left = POSE_S - (time.monotonic() - t0)
-        if left > POSE_S / 2:
-            msg = f"{prompt}\nGet there...  {left:.1f} s"
+        name, title, what, drawing = POSES[i]
+        ready = FIRST_READY_S if i == 0 else READY_S
+        t = time.monotonic() - t0
+        n = f"POSE {i + 1} OF {len(POSES)}"
+        if t < ready:
+            head = (f"{n}: {title}\n{what}\nGET READY... moving in {ready - t:.0f} s", "#ffd84d",
+                    (t / ready) * 0)
+        elif t < ready + MOVE_S:
+            head = (f"{n}: {title}\n{what}\nMOVE NOW into the pose  ({ready + MOVE_S - t:.0f} s)", "#ff9f40",
+                    (t - ready) / MOVE_S)
         else:
-            samples.append((hand_g, bicep_g))   # the second half of each pose counts
-            msg = f"{prompt}\nHOLD STILL  {left:.1f} s"
-        if left <= 0:
+            samples.append((hand_g, bicep_g))   # only the HOLD phase is recorded
+            head = (f"{n}: {title}\n{what}\nHOLD STILL... recording  ({ready + MOVE_S + HOLD_S - t:.1f} s)",
+                    "#5cff8a", (t - ready - MOVE_S) / HOLD_S)
+        if t >= ready + MOVE_S + HOLD_S:
             self.poses = getattr(self, "poses", {}) if i else {}
             arr = np.array(samples) if samples else np.array([(hand_g, bicep_g)])
             self.poses[name] = (arr[:, 0].mean(0), arr[:, 1].mean(0))
@@ -268,23 +293,67 @@ class App:
                 self.save_motion()
                 self.cal = None
                 mv = self.motion["moved"]
-                print(f"Motion calibrated: your moves measured shoulder {mv['shoulder']:.0f}, "
-                      f"elbow {mv['elbow']:.0f}, wrist twist {mv['wrist']:.0f} degrees.")
-        return msg
+                self.done_msg = (f"Calibrated! Your moves measured: shoulder {abs(mv['shoulder']):.0f} deg, "
+                                 f"elbow {abs(mv['elbow']):.0f} deg, hand twist {abs(mv['wrist']):.0f} deg.")
+                print(self.done_msg)
+        return head[0], head[1], drawing, head[2]
+
+    def draw_pose(self, drawing, colour, progress, ghost=True):
+        """Side view of the arm pose to copy: body on the left, facing right."""
+        cv = self.canvas
+        cv.delete("all")
+        W, H = int(cv["width"]), int(cv["height"])
+        sx, sy = 170, 70                            # shoulder
+        cv.create_oval(sx - 28, sy - 70, sx + 28, sy - 14, outline="#666", width=3)    # head
+        cv.create_line(sx, sy - 14, sx, sy + 170, fill="#666", width=6)                # body
+        cv.create_text(sx - 60, sy + 180, text="you (side view)", fill="#777", font=("Segoe UI", 10))
+
+        def arm(upper_deg, fore_deg, thumb_up, col, width):
+            ua = np.radians(upper_deg)
+            ex, ey = sx + 110 * np.sin(ua), sy + 110 * np.cos(ua)          # elbow
+            fa = np.radians(fore_deg)
+            hx, hy = ex + 110 * np.cos(fa), ey - 110 * np.sin(fa)          # wrist
+            cv.create_line(sx, sy, ex, ey, fill=col, width=width, capstyle="round")
+            cv.create_line(ex, ey, hx, hy, fill=col, width=width, capstyle="round")
+            if thumb_up:                                                   # hand on its edge, thumb up
+                cv.create_line(hx, hy, hx + 34 * np.cos(fa), hy - 34 * np.sin(fa), fill=col, width=width + 8)
+                cv.create_line(hx + 6, hy - 6, hx + 6, hy - 30, fill=col, width=5)
+            else:                                                          # flat hand, palm down
+                cv.create_line(hx, hy, hx + 40 * np.cos(fa), hy - 40 * np.sin(fa), fill=col, width=4)
+            return ex, ey, hx, hy
+
+        if ghost and drawing != POSES[0][3]:
+            arm(*POSES[0][3], "#3a3a55", 10)                               # start pose, faint
+        ex, ey, hx, hy = arm(*drawing, colour, 12)
+        if drawing[2]:
+            cv.create_text(hx + 60, hy - 55, text="THUMB UP", fill=colour, font=("Segoe UI", 14, "bold"))
+        else:
+            cv.create_text(hx + 75, hy + 22, text="palm down", fill=colour, font=("Segoe UI", 11))
+        cv.create_rectangle(20, H - 22, W - 20, H - 8, outline="#555")
+        cv.create_rectangle(20, H - 22, 20 + (W - 40) * min(max(progress, 0), 1), H - 8, fill=colour, outline="")
 
     def step(self):
         hand_g = np.array(self.latest(["hgx", "hgy", "hgz"]))
         bicep_g = np.array(self.latest(["bgx", "bgy", "bgz"]))
         imu_ok = np.linalg.norm(hand_g) > 0.3 and np.linalg.norm(bicep_g) > 0.3
         grip, glabel = self.gesture()
+        colour = "white"
         if self.cal:
-            head = self.calibrate_step(hand_g, bicep_g)
+            head, colour, drawing, progress = self.calibrate_step(hand_g, bicep_g)
+            self.draw_pose(drawing, colour, progress)
         elif not self.motion:
-            head = "Press M for the motion calibration (about 20 s, four poses)."
+            head = "Press M to start the motion calibration.\nFour poses, about 30 s. The screen shows each pose to copy."
+            self.draw_pose(POSES[0][3], "#888", 0)
         elif not self.running:
-            head = "PAUSED (arm holds still).  Get into the START POSE, then press SPACE."
+            head = (self.done_msg + "\n" if self.done_msg else "") + \
+                "PAUSED: the arm holds still.\nGet into the START POSE shown below, then press SPACE."
+            colour = "#9cf"
+            self.draw_pose(POSES[0][3], "#9cf", 0, ghost=False)
         else:
-            head = "RUNNING.  Move your arm; fist closes, spread opens.  SPACE pauses."
+            head = "RUNNING: move your arm.  Fist closes the claw, spread opens it.\nSPACE pauses."
+            colour = "#5cff8a"
+            if not getattr(self, "_drawn_run", False):
+                self.canvas.delete("all")
 
         angles = {}
         if self.motion and imu_ok:
@@ -320,7 +389,7 @@ class App:
         lines.append(f"{'gripper':<14} {self.cmd['gripper']:5.0f} %")
         lines.append("")
         lines.append("Keys: M motion calibration   SPACE start/pause   1-4 flip a direction   + - gain   Esc quit")
-        self.text.config(text=head)
+        self.text.config(text=head, fg=colour)
         self.info.config(text="\n".join(lines))
 
     def loop(self):
