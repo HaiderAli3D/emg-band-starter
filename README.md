@@ -1,0 +1,229 @@
+# EMG Band starter pack
+
+Test programs for the XIAO ESP32S3 (or S3 Plus) and a live plotter, so you can
+see your MyoWare signals before writing any mouse code.
+
+Full build guide: https://claude.ai/artifact/8JjhGmDET4ffH9L9gHUqig
+(the "Start here" section walks through this pack with pictures).
+
+| File | What it does |
+|---|---|
+| `platformio.ini` | Board settings: test_emg, test_imu, test_emg_uno and clench |
+| `src/test_emg.cpp` | Streams the four MyoWare ENV voltages, 100 times a second |
+| `src/test_imu.cpp` | Finds the GY-521 motion sensors and streams their turn rates |
+| `src/clench.cpp` | Two MyoWares on D0 and D1: calibrates, then detects a fist clench (LED + serial) |
+| `tools/plot.py` | Live plot of whatever the board sends; `--save run.csv` records it; press c to calibrate |
+| `tools/pinch.py` | Pinch recognition: calibrates thumb-to-finger pinches, shows live percentages |
+| `tools/clench_stats.py` | Reads a `--save` CSV: rest, peak, clench count, suggested thresholds |
+
+## Safety first
+
+When the sensor is on your arm, the USB cable goes only to a laptop running on
+battery or to a power bank. Never to anything plugged into the wall (a charging
+laptop, a desktop PC, a USB wall adapter). The pads connect your skin to the
+circuit, and the circuit's ground runs down the USB cable. On a power bank the
+clench program still works: the LED shows each clench. This is a hackathon
+project, not a medical device.
+
+## 1. Wire the MyoWares
+
+Solder a 3-pin header into each MyoWare's VIN, GND and ENV holes, pins on the
+top side (away from your skin). Put the XIAO across the middle of the
+breadboard, then:
+
+| From | To |
+|---|---|
+| XIAO 3V3 | 3V3 rail (the breadboard's red + strip) |
+| XIAO GND | GND rail (the blue - strip) |
+| every MyoWare VIN | 3V3 rail |
+| every MyoWare GND | GND rail |
+| MyoWare 1 ENV (flexor, little-finger side) | D0 |
+| MyoWare 2 ENV (flexor, thumb side) | D1 |
+| MyoWare 3 ENV (extensor, middle) | D3 |
+| MyoWare 4 ENV (extensor, thumb side) | D8 |
+
+Leave D2 free (start-up pin). Use female-to-male jumpers: female end on the
+MyoWare pin, male end in the breadboard.
+
+## 2. Upload and plot
+
+1. Install VS Code and its PlatformIO extension, then File > Open Folder > this folder.
+   The first build downloads the ESP32 tools, which takes a few minutes.
+2. **Unplug your laptop's charger.** The pads connect your skin to the circuit, and
+   the circuit's ground runs down the USB cable.
+3. Plug in the XIAO and upload `test_emg`: PlatformIO sidebar > test_emg > Upload,
+   or `pio run -e test_emg -t upload`.
+4. Run the plotter:
+
+   ```
+   pip install pyserial matplotlib
+   python tools/plot.py
+   ```
+
+   The Arduino IDE's Serial Plotter (115200 baud) works too. Only one program can
+   have the port open at a time.
+
+With nothing on your arm, all four lines sit near 0 V.
+
+## 3. One sensor on, then all four
+
+1. Wipe the forearm with an alcohol wipe and let it dry.
+2. Snap three pads onto MyoWare 1, peel them and press it onto the palm side of
+   the forearm, towards the little finger, 3 to 6 cm below the elbow crease.
+   MID pad on the muscle bulge, END pad pointing towards the wrist.
+3. Make a fist. The board's ENV LED glows and the MyoWare1 line jumps.
+4. Set the gain: a hard squeeze should peak near the green dashed line (about 2.5 V).
+   If it flattens at the top, turn the knob anticlockwise a little; if it barely
+   moves, clockwise. Small turns; most boards are fine as they come.
+5. Repeat for the other three, then check the gestures:
+
+| Gesture | Should rise | Should stay low |
+|---|---|---|
+| Fist | 1 and 2 | |
+| Pinch (thumb to index) | 2 | 1, or at least well below 2 |
+| Open hand wide | 3 and 4 | 1 and 2 |
+
+Record a minute of each with `python tools/plot.py --save gestures.csv` so you
+can tune the click thresholds later without the band on.
+
+## 4. Clench detector (two sensors)
+
+Two MyoWares, one gesture: make a fist and the board says so. Each sensor is
+scaled 0 to 1 on its own, and the clench follows whichever is higher.
+
+**Wiring:**
+
+| | MyoWare 1 | MyoWare 2 |
+|---|---|---|
+| VIN | 3V3 | 3V3 |
+| GND | GND | GND |
+| ENV | D0 | D1 |
+
+One sensor on the upper forearm (3 to 6 cm below the elbow), one on the lower
+forearm, both on the palm side. Set each gain so a hard squeeze peaks near 2.5 V
+(section 3, step 4).
+
+**Build and upload** (laptop on battery, see Safety first):
+
+```
+pio run -e clench -t upload
+```
+
+Run it in the PlatformIO terminal inside VS Code (PlatformIO sidebar > Miscellaneous >
+New Terminal), or install the command line with `pip install platformio`. Or use
+PlatformIO sidebar > clench > Upload.
+
+**Calibrate:**
+
+1. Start the plotter: `python tools/plot.py`
+2. Rest your arm on the desk, then click the plot window and press **c**.
+3. `relax...` appears at the bottom of the window (and in the terminal). Keep the
+   arm completely relaxed for 3 s.
+4. `clench hard...` appears and the LED blinks. Squeeze a hard fist and hold it
+   until the countdown ends (3 s).
+5. You see `emg1 calibrated: rest 0.072 V, max 2.214 V` and the same for emg2. Done. The numbers live in RAM;
+   press c again whenever the pads move or after a reset.
+
+The board also calibrates by itself for 6 s after every power-up (handy on a power
+bank). If nobody was ready, just press c.
+
+**What good output looks like.** The terminal:
+
+```
+clench detector. Press c in the plot window to calibrate.
+relax...
+2 s left
+1 s left
+clench hard...
+2 s left
+1 s left
+emg1 calibrated: rest 0.072 V, max 2.214 V
+emg2 calibrated: rest 0.118 V, max 1.640 V
+clench ON t=41230
+clench OFF t=42010
+```
+
+The raw lines from the board (for example in a serial monitor) look like this,
+100 a second:
+
+```
+emg1:0.071,emg2:0.118,level1:0.00,level2:0.00,clench:0,top:3.10      relaxed
+emg1:1.912,emg2:1.420,level1:0.86,level2:0.85,clench:1,top:3.10      fist
+```
+
+The plot shows five strips:
+
+- **emg1, emg2**: the voltages. It sits near 0.05 to 0.15 V relaxed and jumps to 1.5 to 2.5 V
+  on a fist.
+- **level1, level2**: the same signals on a 0 to 1 scale. It stays under about 0.1 relaxed and
+  rises above 0.5 on a firm fist.
+- **clench**: steps to "on" a moment after you squeeze and back to "off" when you let go.
+
+The XIAO's user LED (GPIO21) lights while the fist is held. A light squeeze or a wrist
+flick should not turn it on. If it flickers, see below.
+
+**Tune offline.** Record some clenches of different strengths (calibrate first):
+
+```
+python tools/plot.py --save clench.csv
+python tools/clench_stats.py clench.csv
+```
+
+It prints the rest level, the peak level, how many clenches it found, how many
+the board saw, and ON/OFF thresholds to try. Put those into `ON_LEVEL` and
+`OFF_LEVEL` at the top of `src/clench.cpp` and upload again.
+
+| Problem | Fix |
+|---|---|
+| `emg2 calibration failed: clench only 0.20 V above rest` | Press the pads down, check ENV is on D0 or D1, turn the gain up a little, press c |
+| `max is at the top of the range` | Turn the gain knob down a little, press c |
+| Clench never turns on | Squeeze harder or for longer (it needs 80 ms above 0.40), or try the stats script |
+| Clench flickers or turns on when relaxed | Recalibrate fully relaxed; check for a lifted pad or a charger plugged in |
+
+## 5. Pinch gestures (which finger)
+
+With the clench program on the board, `tools/pinch.py` tells thumb-to-index,
+middle, ring and little-finger pinches apart, and shows how likely each one is.
+
+```
+python tools/pinch.py
+```
+
+Close plot.py first (only one program can have the port). Then click the window,
+press **g** and follow the big prompts (about 45 s): relax, then each pinch held
+for 3 s, twice through. Pinch firmly and the same way each time.
+Got one wrong? Press **g** again to start over, or **Esc** to cancel and keep
+the previous calibration.
+
+When it finishes, the window shows:
+
+- **Bars**: rest, index, middle, ring and little as percentages that add up to 100.
+- **Calibration quality**: how often the calibration was right when tested on a
+  round it had not learned from. 85% or more is good; under 60% means the
+  percentages are rough. It also names the gesture pairs it mixes up most.
+- **Clouds**: each gesture's readings, one axis per sensor, with a black dot for
+  right now. Clouds that overlap are gestures the sensors can't tell apart well.
+
+Calibration always produces a result, even a poor one, and saves it to
+`pinch_model.json`, so it loads next time. Recalibrate after moving the pads.
+If two fingers are always mixed up, try `--rounds 3`, or move one sensor a
+little towards the thumb side.
+
+## 6. Motion sensors (next)
+
+Wrist GY-521: VCC to the 3V3 rail, GND to the GND rail, SDA to D4, SCL to D5. Leave AD0 and
+INT unconnected (INT would fight the chip's serial pin on D6). Upload `test_imu`
+and run `python tools/plot.py`: the terminal shows `wrist (0x68): found`.
+The back GY-521 is wired the same way through the 1.5 m cable, with AD0 bridged
+to its own VCC so it answers at 0x69.
+
+## If something's wrong
+
+| What you see | Fix |
+|---|---|
+| Upload fails | Hold BOOT while plugging in USB, then upload again |
+| plot.py can't open the port | Close other serial monitors; pass `--port` |
+| A line stays at 0 V while you squeeze | Check that sensor's VIN and GND wires; press the pads down |
+| A line sits high while you relax | A pad has lifted, or the gain is too high |
+| Steady fuzz on every line | Laptop charger plugged in, or loose pads |
+| `nothing answered` in test_imu | Check VCC, GND, SDA (D4) and SCL (D5) |

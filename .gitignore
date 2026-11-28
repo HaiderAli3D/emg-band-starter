@@ -1,0 +1,9 @@
+.pio/
+.vscode/
+__pycache__/
+*.pyc
+*.csv
+pinch_model.json
+pinch_data.json
+*.d
+.env
