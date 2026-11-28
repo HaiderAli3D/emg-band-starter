@@ -191,7 +191,8 @@ ring pinches apart and shows how likely each one is.
 python tools/pinch.py
 ```
 
-Close plot.py first (only one program can have the port). Then click the window,
+Close plot.py first (only one program can have the port); pinch.py opens the same
+line graphs in a second window. Then click the pinch window,
 press **g** and follow the big prompts (about 50 s): relax, then each pinch held
 for 3 s, three times through. Pinch firmly and the same way each time.
 Got one wrong? Press **g** again to start over, or **Esc** to cancel and keep

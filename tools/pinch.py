@@ -10,6 +10,8 @@ D3, back of the forearm).
     python tools/pinch.py --analyze       # no board: re-run the method search on
                                           # the last calibration (pinch_data.json)
 
+A second window shows the live line graphs, the same as plot.py.
+
 Press g in the window to calibrate (about 50 s): relax, then pinch thumb to
 index, middle and ring finger, 3 s each, three times through. Made a mistake?
 Press g again to start over, or Esc to cancel and keep the previous calibration.
@@ -43,7 +45,7 @@ import time
 
 import numpy as np
 
-from plot import COMMAND_KEYS, Reader, find_port, unbind_keys   # same folder
+from plot import COMMAND_KEYS, Reader, build_figure, find_port, unbind_keys   # same folder
 
 GESTURES = ["index", "middle", "ring"]
 CLASSES = ["rest"] + GESTURES
@@ -499,6 +501,10 @@ def run(reader, channels, args):
     draw_clouds()
     fig.tight_layout()
     anim = FuncAnimation(fig, update, interval=50, cache_frame_data=False)  # noqa: F841
+
+    # Second window: plot.py's live line graphs of every signal (c and s work there too).
+    lines_fig, lines_update = build_figure(reader)
+    lines_anim = FuncAnimation(lines_fig, lines_update, interval=100, cache_frame_data=False)  # noqa: F841
     plt.show()
 
 
