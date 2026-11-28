@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Gesture Blaster: a small tkinter game driven by the EMG band.
 
-Targets labelled with a gesture drift down. Hold the matching gesture (about
-0.3 s) to blast the lowest target of that kind. Shake your hand (board shake
-flag) for a bomb that clears the screen. A target reaching the bottom costs a
-life; after 3 the game is over: press R or make a fist to restart.
+Targets labelled with a gesture drift down. Hold the matching gesture briefly
+to blast the lowest target of that kind; keep holding to blast the next one.
+It is forgiving: a gesture that only somewhat looks like a target on screen
+still counts. Shake your hand (board shake flag) for a bomb that clears the
+screen. A target reaching the bottom costs a life; after 6 the game is over:
+press R or make a fist to restart.
 
     python tools/game.py              # uses the board and pinch_model.json
     python tools/game.py --keyboard   # no board: keys 1-5 and space
@@ -28,14 +30,21 @@ from plot import Reader, find_port                            # noqa: E402
 # How often each target appears. Pinches can be unreliable, so fist and spread
 # are weighted more. Set a weight to 0 to leave that gesture out.
 TARGET_MIX = {"fist": 4, "spread": 4, "index": 1, "middle": 1, "ring": 1}
-MIN_PROB = 0.5         # a gesture counts when it is the most likely and above this
-HOLD_S = 0.3           # and has been held this long
-BOMB_COOLDOWN_S = 8.0
-LIVES = 3
-START_SPEED = 40.0     # pixels per second
-SPEEDUP = 1.5          # extra pixels per second, per second played
-START_GAP_S = 2.6      # seconds between new targets
-MIN_GAP_S = 0.9
+# Forgiving on purpose: a gesture only has to look somewhat like a target that is
+# on screen right now, not be the band's clear first choice.
+FORGIVE_PROB = 0.25    # a target's gesture counts at this probability or more...
+MAX_REST = 0.6         # ...unless the band is quite sure the hand is relaxed
+MIN_PROB = 0.4         # any other gesture counts when it is the most likely and above this
+HOLD_S = 0.15          # held this long to fire
+REFIRE_S = 0.35        # keep holding to fire again (clears several targets in a row)
+RESCUE_ZONE = 0.7      # a target below 70% of the screen height is blasted by ANY
+                       # gesture (the band just has to see the hand doing something)
+BOMB_COOLDOWN_S = 4.0
+LIVES = 6
+START_SPEED = 65.0     # pixels per second
+SPEEDUP = 2.0          # extra pixels per second, per second played
+START_GAP_S = 1.8      # seconds between new targets
+MIN_GAP_S = 0.7
 W, H = 900, 650
 COLORS = {"fist": "#ff5c5c", "spread": "#b07cff", "index": "#4da6ff",
           "middle": "#ffa64d", "ring": "#4dd97a", "rest": "#888888"}
@@ -80,6 +89,11 @@ class Game:
             self.next_spawn = self.t + gap
         for tg in self.targets:
             tg["y"] += self.speed() * dt
+        if fired and not any(tg["kind"] == fired for tg in self.targets):
+            # Rescue: a gesture with no matching target (or just "any" movement)
+            # still saves the lowest target once it is near the bottom.
+            low = [tg for tg in self.targets if tg["y"] >= RESCUE_ZONE * H]
+            fired = max(low, key=lambda tg: tg["y"])["kind"] if low else None
         if fired:
             hits = [tg for tg in self.targets if tg["kind"] == fired]
             if hits:
@@ -104,13 +118,13 @@ class Holder:
     """Turns a stream of recognized gestures into one 'fired' event per hold."""
 
     def __init__(self):
-        self.current, self.since, self.done = None, 0.0, False
+        self.current, self.since, self.next_fire = None, 0.0, 0.0
 
     def update(self, gesture, now):
         if gesture != self.current:
-            self.current, self.since, self.done = gesture, now, False
-        if gesture and gesture != "rest" and not self.done and now - self.since >= HOLD_S:
-            self.done = True       # fire once; release or change gesture to fire again
+            self.current, self.since, self.next_fire = gesture, now, now + HOLD_S
+        if gesture and gesture != "rest" and now >= self.next_fire:
+            self.next_fire = now + REFIRE_S   # still holding: fire again a bit later
             return gesture
         return None
 
@@ -134,7 +148,8 @@ class BoardInput:
         q = data.get(name)
         return q[-1][1] if q else 0.0
 
-    def sense(self):
+    def sense(self, wanted=()):
+        """wanted: gestures of the targets on screen; these count more easily."""
         now = time.monotonic() - self.reader.t0
         shake = self.latest("shake") > 0.5
         if self.model:
@@ -144,7 +159,14 @@ class BoardInput:
             probs, _ = pinch.probabilities(self.model, x.mean(0))
             best = max(probs, key=probs.get)
             label = f"{best.upper()} {probs[best]:.0%}"
-            return (best if probs[best] >= MIN_PROB else None), label, shake
+            near = [k for k in wanted if k in probs]
+            if near and probs.get("rest", 0) < MAX_REST:
+                k = max(near, key=probs.get)
+                if probs[k] >= FORGIVE_PROB:
+                    return k, f"{label}   (counts as {k.upper()})" if k != best else label, shake
+            if best != "rest" and probs[best] >= MIN_PROB:
+                return best, label, shake
+            return ("any" if probs.get("rest", 1) < 0.5 else None), label, shake
         clench = self.latest("clench") > 0.5
         return ("fist" if clench else None), ("FIST (clench)" if clench else "rest"), shake
 
@@ -163,7 +185,7 @@ class KeyInput:
         elif key in KEYS:
             self.down[key] = time.monotonic()
 
-    def sense(self):
+    def sense(self, wanted=()):
         shake, self.space = self.space, False
         held = [k for k, t in self.down.items() if time.monotonic() - t < 0.6]
         if held:
@@ -202,7 +224,8 @@ class App:
     def step(self):
         now = time.monotonic()
         dt, self.last = min(now - self.last, 0.1), now
-        gesture, label, shake = self.source.sense()
+        wanted = {"fist"} if self.game.over else {tg["kind"] for tg in self.game.targets}
+        gesture, label, shake = self.source.sense(wanted)
         fired = self.holder.update(gesture, now)
         if self.game.over:
             if fired == "fist":

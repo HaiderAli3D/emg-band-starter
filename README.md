@@ -255,10 +255,12 @@ upper arm, the two addresses are swapped: swap `HAND_ADDR` and `BICEP_ADDR` in
 ## 7. Demo game
 
 Gesture Blaster: targets labelled FIST, SPREAD, INDEX, MIDDLE or RING drift
-down the screen. Hold the matching gesture for about 0.3 s to blast the lowest
-one of that kind (+10). Shake your hand for a bomb that clears the screen (then
-it recharges for 8 s). A target that reaches the red line costs a life; after 3
-the game is over: press R or make a fist to restart. The bar at the bottom shows
+down the screen. Hold the matching gesture briefly to blast the lowest one of
+that kind (+10); keep holding to blast the next. It is forgiving: a gesture that
+only somewhat looks like a target on screen still counts. And when a target gets
+near the bottom, any gesture at all saves it. Shake your hand for a
+bomb that clears the screen (then it recharges for 4 s). A target that reaches
+the red line costs a life; after 6 the game is over: press R or make a fist to restart. The bar at the bottom shows
 the gesture the band sees right now and how sure it is.
 
 1. Calibrate the gestures first: `python tools/pinch.py`, press g, follow the prompts.
