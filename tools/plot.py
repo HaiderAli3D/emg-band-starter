@@ -29,7 +29,8 @@ from serial.tools import list_ports
 WINDOW_S = 10                       # seconds of history on screen
 PEAK_S = 2                          # the "peak" readout looks back this far
 GUIDES = ("target", "top")          # drawn as dashed lines, not as their own strip
-FLAGS = ("clench",)                 # 0/1 signals: drawn as a thin on/off strip
+FLAGS = ("clench", "shake")         # 0/1 signals: drawn as a thin on/off strip
+MOTION = ("hand", "bicep")          # shake scores: autoscaled, no units
 LEVEL_PREFIX = "level"              # 0..1 signals: own 0..1 axis, no volts
 COMMAND_KEYS = "c"                  # keys pressed in the window are sent to the board
 KNOWN_VIDS = (0x303A, 0x2886, 0x2341, 0x1A86)   # Espressif, Seeed, Arduino, CH340
@@ -158,6 +159,8 @@ def build_figure(reader):
             return "flag"                           # 0/1, short strip
         if name.startswith(LEVEL_PREFIX):
             return "level"                          # 0..1
+        if name in MOTION:
+            return "auto"
         return "volts" if top else "auto"           # as before: volts axis, or autoscale
 
     kinds = {name: kind(name) for name in names}

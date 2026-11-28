@@ -20,6 +20,7 @@
 // 500 Hz binary frames. Serial also works unchanged under TinyUSB (USB_MODE=0).
 
 #include <Arduino.h>
+#include <Wire.h>
 #include <algorithm>
 #include <stdarg.h>
 
@@ -95,6 +96,114 @@ struct Detector {
     return true;
   }
 };
+
+// ---- Motion sensors: two MPU-6050 (GY-521) on I2C, SDA D4 and SCL D5 --------
+//
+// "shake" means the hand shakes while the upper arm stays still. Each sensor
+// gets a shake score: its acceleration (in g) and turn rate (200 deg/s counts
+// as 1 g) with gravity and slow movement removed, as a running RMS over about
+// 0.2 s. Then
+//
+//   relative = hand - BICEP_K * bicep
+//
+// When the whole arm shakes, the hand still moves a bit more than the bicep,
+// so BICEP_K is 2: arm shaking cancels out and only a shaking hand is left.
+// The relative score goes through a Detector like the clench does.
+static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   // defined below
+
+static const int SDA_PIN = D4;             // GPIO5
+static const int SCL_PIN = D5;             // GPIO6
+static const uint32_t I2C_HZ = 400000;     // 2 sensors read in under 1 ms at 100 Hz
+static const uint8_t HAND_ADDR = 0x68;     // AD0 unconnected (swap these two if
+static const uint8_t BICEP_ADDR = 0x69;    // AD0 bridged to VCC  the plot shows it backwards)
+static const float SHAKE_ON = 0.50f;       // relative score to turn shake ON...
+static const float SHAKE_OFF = 0.30f;      // ...and OFF again
+static const uint32_t SHAKE_HOLD_MS = 150; // must shake this long first
+static const float BICEP_K = 2.0f;
+static const float GYRO_PER_G = 200.0f;    // deg/s that count as much as 1 g
+static const float SLOW = 0.02f;           // high-pass: removes movement slower than about 0.3 Hz
+static const float FAST = 0.05f;           // RMS smoothing, about 0.2 s
+
+struct Imu {
+  const char* name;
+  uint8_t addr;
+  bool ok = false;
+  uint32_t retryMs = 0;
+  bool primed = false;
+  float slow[6] = {0, 0, 0, 0, 0, 0};      // slow average of each axis
+  float energy = 0;                        // running mean square of the fast part
+
+  float shake() const { return sqrtf(energy); }
+
+  static void writeReg(uint8_t addr, uint8_t reg, uint8_t val) {
+    Wire.beginTransmission(addr);
+    Wire.write(reg);
+    Wire.write(val);
+    Wire.endTransmission();
+  }
+
+  bool start() {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() != 0) return false;
+    writeReg(addr, 0x6B, 0x01);            // wake up, clock from the gyro
+    writeReg(addr, 0x1A, 0x03);            // low-pass filter, about 44 Hz
+    writeReg(addr, 0x1B, 0x08);            // gyro +-500 deg/s (65.5 counts per deg/s)
+    writeReg(addr, 0x1C, 0x08);            // accelerometer +-4 g (8192 counts per g)
+    primed = false;
+    energy = 0;
+    return true;
+  }
+
+  // Accel x, y, z in g and gyro x, y, z in deg/s, in one burst.
+  bool read(float out[6]) {
+    Wire.beginTransmission(addr);
+    Wire.write(0x3B);                      // ACCEL_XOUT_H; temperature sits in the middle
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom(addr, (uint8_t)14) != 14) return false;
+    int16_t raw[7];
+    for (int i = 0; i < 7; i++) {
+      uint8_t hi = Wire.read();
+      uint8_t lo = Wire.read();
+      raw[i] = (int16_t)((hi << 8) | lo);
+    }
+    for (int i = 0; i < 3; i++) out[i] = raw[i] / 8192.0f;
+    for (int i = 0; i < 3; i++) out[3 + i] = raw[4 + i] / 65.5f;
+    return true;
+  }
+
+  // Runs 100 times a second. Reconnects every 2 s if the sensor is missing.
+  void update(uint32_t nowMs) {
+    if (!ok) {
+      if ((int32_t)(nowMs - retryMs) < 0) return;
+      retryMs = nowMs + 2000;
+      ok = start();
+      if (ok) say("# %s IMU (0x%02X): found", name, addr);
+      return;
+    }
+    float v[6];
+    if (!read(v)) {
+      ok = false;
+      energy = 0;
+      retryMs = nowMs + 2000;
+      say("# %s IMU (0x%02X): lost, check its wires", name, addr);
+      return;
+    }
+    float sum = 0;
+    for (int i = 0; i < 6; i++) {
+      float x = i < 3 ? v[i] : v[i] / GYRO_PER_G;
+      if (!primed) slow[i] = x;
+      slow[i] += SLOW * (x - slow[i]);
+      float fast = x - slow[i];
+      sum += fast * fast;
+    }
+    primed = true;
+    energy += FAST * (sum - energy);
+  }
+};
+
+static Imu hand = {"hand", HAND_ADDR};
+static Imu bicep = {"bicep", BICEP_ADDR};
+static Detector shake = {SHAKE_ON, SHAKE_OFF, SHAKE_HOLD_MS};
 
 enum Phase { RUN, RELAX, CLENCH };
 
@@ -200,15 +309,28 @@ static void onLine(const float* volts) {
     setLed(phase == CLENCH && (calCount / 25) % 2 == 0);   // 2 Hz blink: clench now
   }
 
-  // emg1..N, then level1..N, then clench and top. Each piece is under 20 bytes.
-  char buf[32 + NCH * 40];
+  // Motion: hand-only shaking, relative to the bicep.
+  hand.update(nowMs);
+  bicep.update(nowMs);
+  float relative = hand.shake() - BICEP_K * bicep.shake();
+  bool shakeChanged = hand.ok && shake.update(relative, nowMs);
+  if (!hand.ok && shake.on) {
+    shake.reset();
+    shakeChanged = true;
+  }
+
+  // emg1..N, level1..N, then the motion scores, clench, shake and top.
+  // Each piece is under 20 bytes.
+  char buf[96 + NCH * 40];
   int n = 0;
   for (int i = 0; i < NCH; i++) n += snprintf(buf + n, sizeof buf - n, "emg%d:%.3f,", i + 1, volts[i]);
   for (int i = 0; i < NCH; i++) n += snprintf(buf + n, sizeof buf - n, "level%d:%.2f,", i + 1, levels[i]);
-  n += snprintf(buf + n, sizeof buf - n, "clench:%d,top:%.2f\n", clench.on ? 1 : 0, TOP_V);
+  n += snprintf(buf + n, sizeof buf - n, "hand:%.2f,bicep:%.2f,clench:%d,shake:%d,top:%.2f\n",
+                hand.shake(), bicep.shake(), clench.on ? 1 : 0, shake.on ? 1 : 0, TOP_V);
   if (n > (int)sizeof buf - 1) n = (int)sizeof buf - 1;
   sendLine(buf, n);
   if (changed) say("# clench %s t=%lu", clench.on ? "ON" : "OFF", (unsigned long)nowMs);
+  if (shakeChanged) say("# shake %s t=%lu", shake.on ? "ON" : "OFF", (unsigned long)nowMs);
 }
 
 // Runs 500 times a second with one raw sample per channel. Later: send the binary frame here.
@@ -236,6 +358,8 @@ void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
   setLed(false);
+  Wire.begin(SDA_PIN, SCL_PIN, I2C_HZ);
+  Wire.setTimeOut(5);                      // a missing sensor must not stall sampling
   say("# clench detector (%d sensors). Press c in the plot window to calibrate.", NCH);
   startCalibration();                      // also runs on a power bank, with no laptop
   nextUs = micros();

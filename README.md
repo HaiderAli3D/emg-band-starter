@@ -13,7 +13,7 @@ Full build guide: https://claude.ai/artifact/8JjhGmDET4ffH9L9gHUqig
 | `src/test_imu.cpp` | Finds the GY-521 motion sensors and streams their turn rates |
 | `src/clench.cpp` | Two MyoWares on D0 and D1: calibrates, then detects a fist clench (LED + serial) |
 | `tools/plot.py` | Live plot of whatever the board sends; `--save run.csv` records it; press c to calibrate |
-| `tools/pinch.py` | Pinch recognition: calibrates thumb-to-finger pinches, shows live percentages |
+| `tools/pinch.py` | Pinch recognition: finds the best method for your sensors, shows live percentages |
 | `tools/clench_stats.py` | Reads a `--save` CSV: rest, peak, clench count, suggested thresholds |
 
 ## Safety first
@@ -182,40 +182,59 @@ the board saw, and ON/OFF thresholds to try. Put those into `ON_LEVEL` and
 
 ## 5. Pinch gestures (which finger)
 
-With the clench program on the board, `tools/pinch.py` tells thumb-to-index,
-middle, ring and little-finger pinches apart, and shows how likely each one is.
+Three MyoWares: MyoWare 1 and 2 on the finger flexors (palm side, ENV to D0 and
+D1) and MyoWare 3 on the extensors (back of the forearm, ENV to D3). With the
+clench program on the board, `tools/pinch.py` tells thumb-to-index, middle and
+ring pinches apart and shows how likely each one is.
 
 ```
 python tools/pinch.py
 ```
 
 Close plot.py first (only one program can have the port). Then click the window,
-press **g** and follow the big prompts (about 45 s): relax, then each pinch held
-for 3 s, twice through. Pinch firmly and the same way each time.
+press **g** and follow the big prompts (about 50 s): relax, then each pinch held
+for 3 s, three times through. Pinch firmly and the same way each time.
 Got one wrong? Press **g** again to start over, or **Esc** to cancel and keep
 the previous calibration.
 
-When it finishes, the window shows:
+After calibrating it tries ten methods on your data (four ways of reading the
+sensors times three kinds of classifier) and keeps whichever does best on a round
+it did not learn from. The terminal lists them all. The window shows:
 
-- **Bars**: rest, index, middle, ring and little as percentages that add up to 100.
-- **Calibration quality**: how often the calibration was right when tested on a
-  round it had not learned from. 85% or more is good; under 60% means the
-  percentages are rough. It also names the gesture pairs it mixes up most.
-- **Clouds**: each gesture's readings, one axis per sensor, with a black dot for
-  right now. Clouds that overlap are gestures the sensors can't tell apart well.
+- **Bars**: rest, index, middle and ring as percentages that add up to 100.
+- **Calibration quality**: how often the best method was right on a round it had
+  not learned from (guessing gets 25%). 85% or more is good; under 60% means the
+  percentages are rough. It also names the pair it mixes up most.
+- **Method and sensor value**: which method won, and how many points each sensor
+  adds (the quality with that sensor left out). Use it to place electrodes.
+- **Clouds**: each gesture's readings in the 2D view that separates them best,
+  with a black dot for right now. Overlapping clouds are hard to tell apart.
 
 Calibration always produces a result, even a poor one, and saves it to
-`pinch_model.json`, so it loads next time. Recalibrate after moving the pads.
-If two fingers are always mixed up, try `--rounds 3`, or move one sensor a
-little towards the thumb side.
+`pinch_model.json` (the raw readings go to `pinch_data.json`). Recalibrate after
+moving the pads. `python tools/pinch.py --analyze` re-runs the method search on
+the last calibration without the board.
 
-## 6. Motion sensors (next)
+## 6. Shake detection (two motion sensors)
 
-Wrist GY-521: VCC to the 3V3 rail, GND to the GND rail, SDA to D4, SCL to D5. Leave AD0 and
-INT unconnected (INT would fight the chip's serial pin on D6). Upload `test_imu`
-and run `python tools/plot.py`: the terminal shows `wrist (0x68): found`.
-The back GY-521 is wired the same way through the 1.5 m cable, with AD0 bridged
-to its own VCC so it answers at 0x69.
+Two GY-521 (MPU-6050) boards share the I2C bus: VCC to 3V3, GND to GND, SDA to
+D4, SCL to D5, INT unconnected.
+
+| Sensor | Where | AD0 | Address |
+|---|---|---|---|
+| hand | back of the hand | unconnected | 0x68 |
+| bicep | upper arm | bridged to its VCC | 0x69 |
+
+The clench program reads both 100 times a second. Each gets a shake score
+(`hand` and `bicep` in plot.py): fast movement only, with gravity and slow arm
+movement removed. `shake` turns on when the hand shakes **and the upper arm does
+not**: the rule is `hand - 2 x bicep` above 0.5 for 150 ms. Shaking the whole arm
+cancels out. The terminal shows `hand IMU (0x68): found` at start-up and
+`shake ON` / `shake OFF` as it changes. If `hand` reacts when you move your
+upper arm, the two addresses are swapped: swap `HAND_ADDR` and `BICEP_ADDR` in
+`src/clench.cpp`. The thresholds are `SHAKE_ON`, `SHAKE_OFF` and `BICEP_K` there.
+
+`test_imu` still works as a plain wiring check.
 
 ## If something's wrong
 
