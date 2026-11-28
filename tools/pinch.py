@@ -43,7 +43,7 @@ import time
 
 import numpy as np
 
-from plot import Reader, find_port      # same folder: port finding and line reading
+from plot import COMMAND_KEYS, Reader, find_port, unbind_keys   # same folder
 
 GESTURES = ["index", "middle", "ring"]
 CLASSES = ["rest"] + GESTURES
@@ -392,8 +392,7 @@ def run(reader, channels, args):
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    if "g" in plt.rcParams["keymap.grid"]:
-        plt.rcParams["keymap.grid"].remove("g")      # g calibrates here
+    unbind_keys(plt, "g" + COMMAND_KEYS)               # g calibrates here; c and s go to the board
     colors = dict(zip(CLASSES, ["tab:gray", "tab:blue", "tab:orange", "tab:green"]))
 
     fig = plt.figure(figsize=(11, 6.3))
@@ -403,6 +402,7 @@ def run(reader, channels, args):
     prompt = head.text(0.0, 0.8, "", fontsize=15, weight="bold", transform=head.transAxes)
     keys = head.text(1.0, 0.8, "", fontsize=9, color="tab:gray", ha="right", transform=head.transAxes)
     info = head.text(0.0, 0.05, "", fontsize=10, color="tab:blue", transform=head.transAxes)
+    board = head.text(1.0, 0.55, "", fontsize=10, color="tab:purple", ha="right", transform=head.transAxes)
 
     bars_ax = fig.add_subplot(grid[1, 0])
     bars = bars_ax.barh(CLASSES[::-1], [0] * len(CLASSES),
@@ -464,7 +464,10 @@ def run(reader, channels, args):
         if not state["cal"]:
             prompt.set_text("Press g to calibrate the pinches (about 50 s)" if not model
                             else "Pinch away.  Press g to recalibrate.")
-        keys.set_text("Mistake? g = start over,  Esc = cancel" if state["cal"] else "")
+        keys.set_text("Mistake? g = start over,  Esc = cancel" if state["cal"]
+                      else "g = pinch calibration,  s = shake calibration")
+        last = reader.last_status
+        board.set_text("Board: " + last.lstrip("# ")[:90] if last else "")
         info.set_text(describe(model) if model else "Not calibrated yet.")
 
         x = samples_between(reader, channels, now - SMOOTH / 100 - 0.05, now)[-SMOOTH:]
@@ -486,6 +489,8 @@ def run(reader, channels, args):
             state["cal"] = Calibration(args.rounds, now_s())
             print(("Restarted. " if restart else "") +
                   f"Calibrating, {state['cal'].total_s:.0f} s. Follow the prompts in the window.")
+        elif event.key and event.key in COMMAND_KEYS:
+            reader.send(event.key)                         # handled by the board
         elif event.key == "escape" and state["cal"]:
             state["cal"] = None
             print("Calibration cancelled; the previous one is still in use.")

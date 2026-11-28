@@ -21,6 +21,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <Preferences.h>
 #include <algorithm>
 #include <stdarg.h>
 
@@ -104,11 +105,13 @@ struct Detector {
 // as 1 g) with gravity and slow movement removed, as a running RMS over about
 // 0.2 s. Then
 //
-//   relative = hand - BICEP_K * bicep
+//   relative = hand - bicepK * bicep
 //
 // When the whole arm shakes, the hand still moves a bit more than the bicep,
-// so BICEP_K is 2: arm shaking cancels out and only a shaking hand is left.
-// The relative score goes through a Detector like the clench does.
+// so bicepK (about 2) makes arm shaking cancel out and only a shaking hand is
+// left. The relative score goes through a Detector like the clench does.
+// The shake calibration (send s) measures bicepK and the ON/OFF thresholds for
+// your arm and keeps them in flash; the values below are used until then.
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   // defined below
 
 static const int SDA_PIN = D4;             // GPIO5
@@ -117,9 +120,9 @@ static const uint32_t I2C_HZ = 100000;     // slow and safe for the long bicep c
 static const uint8_t HAND_ADDR = 0x68;     // AD0 unconnected (swap these two if
 static const uint8_t BICEP_ADDR = 0x69;    // AD0 bridged to VCC  the plot shows it backwards)
 static const float SHAKE_ON = 0.50f;       // relative score to turn shake ON...
-static const float SHAKE_OFF = 0.30f;      // ...and OFF again
+static const float SHAKE_OFF = 0.30f;      // ...and OFF again (both until calibrated)
 static const uint32_t SHAKE_HOLD_MS = 150; // must shake this long first
-static const float BICEP_K = 2.0f;
+static const float BICEP_K = 2.0f;         // until calibrated
 static const float GYRO_PER_G = 200.0f;    // deg/s that count as much as 1 g
 static const float SLOW = 0.02f;           // high-pass: removes movement slower than about 0.3 Hz
 static const float FAST = 0.05f;           // RMS smoothing, about 0.2 s
@@ -204,6 +207,7 @@ struct Imu {
 static Imu hand = {"hand", HAND_ADDR};
 static Imu bicep = {"bicep", BICEP_ADDR};
 static Detector shake = {SHAKE_ON, SHAKE_OFF, SHAKE_HOLD_MS};
+static float bicepK = BICEP_K;
 
 enum Phase { RUN, RELAX, CLENCH };
 
@@ -290,6 +294,131 @@ static void calibrateStep(const float* volts) {
   }
 }
 
+// ---- Shake calibration (send s): 4 s still, 4 s hand only, 4 s whole arm.
+// It never fails: with poor data it still picks values, leaning towards not
+// triggering, and says how well they separate hand shaking from the rest.
+static const int SCAL_LINES = 400;         // 4 s per step
+static const int SCAL_SKIP = 50;           // ignore the first 0.5 s of each step
+static const int SCAL_N = SCAL_LINES - SCAL_SKIP;
+enum ShakeStep { SC_OFF, SC_STILL, SC_HAND, SC_ARM };
+static ShakeStep scal = SC_OFF;
+static int scalCount = 0;
+static bool scalMissing = false;           // an IMU dropped out during calibration
+static float scalHand[3][SCAL_N];
+static float scalBicep[3][SCAL_N];
+static float scalTmp[3 * SCAL_N];
+static Preferences prefs;
+
+static void loadShake() {
+  prefs.begin("shake", true);
+  bicepK = prefs.getFloat("k", BICEP_K);
+  shake.onLevel = prefs.getFloat("on", SHAKE_ON);
+  shake.offLevel = prefs.getFloat("off", SHAKE_OFF);
+  bool saved = prefs.isKey("k");
+  prefs.end();
+  say("# shake settings (%s): bicepK %.1f, on %.2f, off %.2f. Press s to calibrate.",
+      saved ? "calibrated" : "defaults", bicepK, shake.onLevel, shake.offLevel);
+}
+
+static void startShakeCal() {
+  scal = SC_STILL;
+  scalCount = 0;
+  scalMissing = false;
+  shake.reset();
+  say("# shake calibration: keep your whole arm STILL...");
+}
+
+// Fraction of the n relative scores in buf that are above level.
+static float fractionAbove(const float* buf, int n, float level) {
+  int k = 0;
+  for (int i = 0; i < n; i++) k += buf[i] > level;
+  return (float)k / n;
+}
+
+static void finishShakeCal() {
+  scal = SC_OFF;
+  // bicepK: how much more the hand moves than the bicep when the whole arm shakes.
+  int n = 0;
+  for (int i = 0; i < SCAL_N; i++)
+    if (scalBicep[2][i] > 0.08f) scalTmp[n++] = scalHand[2][i] / scalBicep[2][i];
+  float k = n >= 20 ? percentile(scalTmp, n, 0.9f) * 1.2f : BICEP_K;
+  k = k < 1.0f ? 1.0f : (k > 8.0f ? 8.0f : k);
+
+  // Relative scores per step: 0 still, 1 hand only, 2 whole arm.
+  float* rs = scalTmp;
+  float* rh = scalTmp + SCAL_N;
+  float* ra = scalTmp + 2 * SCAL_N;
+  for (int i = 0; i < SCAL_N; i++) {
+    rs[i] = scalHand[0][i] - k * scalBicep[0][i];
+    rh[i] = scalHand[1][i] - k * scalBicep[1][i];
+    ra[i] = scalHand[2][i] - k * scalBicep[2][i];
+  }
+  static float sorted[SCAL_N];             // percentile() reorders, so work on a copy
+  memcpy(sorted, rs, sizeof sorted);
+  float low = percentile(sorted, SCAL_N, 0.95f);
+  memcpy(sorted, ra, sizeof sorted);
+  float lowArm = percentile(sorted, SCAL_N, 0.95f);
+  if (lowArm > low) low = lowArm;
+  memcpy(sorted, rh, sizeof sorted);
+  float high = percentile(sorted, SCAL_N, 0.3f);
+
+  float on, off;
+  if (high - low >= 0.1f) {                // clear gap: aim between the two
+    on = low + 0.5f * (high - low);
+    off = low + 0.25f * (high - low);
+  } else {                                 // poor: just above the still/arm level
+    on = low + 0.05f;
+    off = low + 0.02f;
+  }
+  if (on < 0.10f) on = 0.10f;              // never trigger on sensor noise
+  if (off > 0.7f * on) off = 0.7f * on;
+  if (off < 0.05f) off = 0.05f;
+
+  bicepK = k;
+  shake.onLevel = on;
+  shake.offLevel = off;
+  prefs.begin("shake", false);
+  prefs.putFloat("k", k);
+  prefs.putFloat("on", on);
+  prefs.putFloat("off", off);
+  prefs.end();
+
+  int caught = (int)(100 * fractionAbove(rh, SCAL_N, on) + 0.5f);
+  int armOk = (int)(100 * (1 - fractionAbove(ra, SCAL_N, on)) + 0.5f);
+  int stillOk = (int)(100 * (1 - fractionAbove(rs, SCAL_N, on)) + 0.5f);
+  int worst = caught < armOk ? caught : armOk;
+  if (stillOk < worst) worst = stillOk;
+  const char* rating = worst >= 85 ? "good" : worst >= 60 ? "fair" : "poor, press s to try again";
+  say("# shake calibrated (%s): catches %d%% of hand shaking, ignores %d%% of arm shaking and %d%% of keeping still",
+      rating, caught, armOk, stillOk);
+  say("# shake settings saved: bicepK %.1f, on %.2f, off %.2f", k, on, off);
+  if (scalMissing) say("# an IMU dropped out during calibration: check the wires and press s again");
+}
+
+// Feeds one 100 Hz pair of shake scores into the shake calibration.
+static void shakeCalStep(float h, float b) {
+  if (!hand.ok || !bicep.ok) scalMissing = true;
+  int step = scal - SC_STILL;
+  if (scalCount >= SCAL_SKIP) {
+    scalHand[step][scalCount - SCAL_SKIP] = h;
+    scalBicep[step][scalCount - SCAL_SKIP] = b;
+  }
+  if (++scalCount < SCAL_LINES) {
+    if (scalCount % 100 == 0) say("# %d s left", (SCAL_LINES - scalCount) / 100);
+    return;
+  }
+  scalCount = 0;
+  if (scal == SC_STILL) {
+    scal = SC_HAND;
+    say("# shake only your HAND (loose wrist), keep the upper arm still...");
+  } else if (scal == SC_HAND) {
+    scal = SC_ARM;
+    say("# now shake your WHOLE ARM from the shoulder...");
+  } else {
+    finishShakeCal();
+  }
+}
+
 // Runs 100 times a second with the averaged reading of each channel.
 static void onLine(const float* volts) {
   uint32_t nowMs = millis();
@@ -312,10 +441,14 @@ static void onLine(const float* volts) {
   // Motion: hand-only shaking, relative to the bicep.
   hand.update(nowMs);
   bicep.update(nowMs);
-  float relative = hand.shake() - BICEP_K * bicep.shake();
+  float relative = hand.shake() - bicepK * bicep.shake();
   // Without the bicep we can't tell hand shaking from arm shaking, so no shake.
-  bool both = hand.ok && bicep.ok;
+  bool both = hand.ok && bicep.ok && scal == SC_OFF;
   bool shakeChanged = both && shake.update(relative, nowMs);
+  if (scal != SC_OFF) {
+    shakeCalStep(hand.shake(), bicep.shake());
+    if (scal != SC_STILL) setLed((scalCount / 12) % 2 == 0);   // fast blink: shake now
+  }
   if (!both && shake.on) {
     shake.reset();
     shakeChanged = true;
@@ -348,11 +481,12 @@ static void onSample(const int32_t* mv) {
   onLine(volts);
 }
 
-// The only command so far: c (or C) restarts calibration.
+// Commands: c recalibrates the clench, s calibrates shaking.
 static void readCommands() {
   while (Serial.available() > 0) {
     int c = Serial.read();
     if (c == 'c' || c == 'C') startCalibration();
+    if (c == 's' || c == 'S') startShakeCal();
   }
 }
 
@@ -363,6 +497,7 @@ void setup() {
   Wire.begin(SDA_PIN, SCL_PIN, I2C_HZ);
   Wire.setTimeOut(5);                      // a missing sensor must not stall sampling
   say("# clench detector (%d sensors). Press c in the plot window to calibrate.", NCH);
+  loadShake();
   startCalibration();                      // also runs on a power bank, with no laptop
   nextUs = micros();
 }

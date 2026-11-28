@@ -228,11 +228,23 @@ D4, SCL to D5, INT unconnected.
 The clench program reads both 100 times a second. Each gets a shake score
 (`hand` and `bicep` in plot.py): fast movement only, with gravity and slow arm
 movement removed. `shake` turns on when the hand shakes **and the upper arm does
-not**: the rule is `hand - 2 x bicep` above 0.5 for 150 ms. Shaking the whole arm
-cancels out. The terminal shows `hand IMU (0x68): found` at start-up and
+not**: the rule is `hand - K x bicep` above a threshold for 150 ms, so shaking the
+whole arm cancels out. Shake stays off while either IMU is missing.
+
+**Calibrate shaking** (about 12 s): press **s** in plot.py or pinch.py, then
+follow the prompts: keep the whole arm still (4 s), shake only your hand with a
+loose wrist (4 s, LED blinks), then shake the whole arm from the shoulder (4 s).
+It measures K and the ON/OFF thresholds, saves them in the board's flash (they
+survive power-off), and reports, for example:
+
+```
+shake calibrated (good): catches 92% of hand shaking, ignores 97% of arm shaking and 100% of keeping still
+```
+
+It always saves something; if it says "poor", press s and do it again. The terminal shows `hand IMU (0x68): found` at start-up and
 `shake ON` / `shake OFF` as it changes. If `hand` reacts when you move your
 upper arm, the two addresses are swapped: swap `HAND_ADDR` and `BICEP_ADDR` in
-`src/clench.cpp`. The thresholds are `SHAKE_ON`, `SHAKE_OFF` and `BICEP_K` there.
+`src/clench.cpp`.
 
 `test_imu` still works as a plain wiring check.
 

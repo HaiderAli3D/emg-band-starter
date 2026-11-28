@@ -9,8 +9,8 @@ from the board; they are printed here in the terminal.
     python tools/plot.py --port COM5       # or name the port (Mac: /dev/cu.usbmodem101)
     python tools/plot.py --save run.csv    # also record everything to a CSV file
 
-Press c in the plot window to send c to the board (the clench program
-recalibrates). The latest status line is also shown at the bottom of the window.
+Press c in the plot window to recalibrate the clench, or s to calibrate
+shaking (the keys are sent to the board). The latest status line is also shown at the bottom of the window.
 
 Needs:  pip install pyserial matplotlib
 Close any other serial monitor first: only one program can open the port.
@@ -32,7 +32,7 @@ GUIDES = ("target", "top")          # drawn as dashed lines, not as their own st
 FLAGS = ("clench", "shake")         # 0/1 signals: drawn as a thin on/off strip
 MOTION = ("hand", "bicep")          # shake scores: autoscaled, no units
 LEVEL_PREFIX = "level"              # 0..1 signals: own 0..1 axis, no volts
-COMMAND_KEYS = "c"                  # keys pressed in the window are sent to the board
+COMMAND_KEYS = "cs"                 # keys sent to the board: c clench calibration, s shake calibration
 KNOWN_VIDS = (0x303A, 0x2886, 0x2341, 0x1A86)   # Espressif, Seeed, Arduino, CH340
 
 
@@ -145,6 +145,15 @@ class Reader(threading.Thread):
         self.ser.close()
 
 
+def unbind_keys(plt, keys):
+    """Stops matplotlib's own shortcuts from using these keys."""
+    for name, bound in plt.rcParams.items():
+        if name.startswith("keymap.") and isinstance(bound, list):
+            for key in keys:
+                if key in bound:
+                    bound.remove(key)
+
+
 def build_figure(reader):
     """One strip per signal. Returns (figure, update function)."""
     import matplotlib.pyplot as plt
@@ -222,7 +231,7 @@ def build_figure(reader):
         axes[-1].set_xlim(max(0.0, now - WINDOW_S), max(float(WINDOW_S), now))
         last = reader.last_status
         status.set_text("Board: " + last.lstrip("# ") if last
-                        else "Press c in this window to calibrate (clench program)")
+                        else "Press c to calibrate the clench, s to calibrate shaking")
         return list(lines.values())
 
     def on_key(event):
@@ -258,10 +267,8 @@ def main():
     import matplotlib.pyplot as plt
     from matplotlib.animation import FuncAnimation
 
-    # matplotlib uses c for "back"; here c goes to the board instead.
-    for key in COMMAND_KEYS:
-        if key in plt.rcParams["keymap.back"]:
-            plt.rcParams["keymap.back"].remove(key)
+    # matplotlib has its own uses for c and s ("back", "save"); here they go to the board.
+    unbind_keys(plt, COMMAND_KEYS)
     fig, update = build_figure(reader)
     anim = FuncAnimation(fig, update, interval=50, cache_frame_data=False)  # noqa: F841
     plt.show()
