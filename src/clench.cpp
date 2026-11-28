@@ -306,6 +306,7 @@ static int scalCount = 0;
 static bool scalMissing = false;           // an IMU dropped out during calibration
 static float scalHand[3][SCAL_N];
 static float scalBicep[3][SCAL_N];
+static int scalN[3];                       // good readings stored per step
 static float scalTmp[3 * SCAL_N];
 static Preferences prefs;
 
@@ -324,6 +325,7 @@ static void startShakeCal() {
   scal = SC_STILL;
   scalCount = 0;
   scalMissing = false;
+  scalN[0] = scalN[1] = scalN[2] = 0;
   shake.reset();
   say("# shake calibration: keep your whole arm STILL...");
 }
@@ -337,35 +339,49 @@ static float fractionAbove(const float* buf, int n, float level) {
 
 static void finishShakeCal() {
   scal = SC_OFF;
+  const int ENOUGH = 50;                   // 0.5 s of good readings per step
+  int ns = scalN[0], nh = scalN[1], na = scalN[2];
+  if (nh < ENOUGH) {
+    say("# shake calibration: the hand step had no readings with both IMUs connected. Settings unchanged; check the wires and press s");
+    return;
+  }
+
   // bicepK: how much more the hand moves than the bicep when the whole arm shakes.
   int n = 0;
-  for (int i = 0; i < SCAL_N; i++)
+  for (int i = 0; i < na; i++)
     if (scalBicep[2][i] > 0.08f) scalTmp[n++] = scalHand[2][i] / scalBicep[2][i];
   float k = n >= 20 ? percentile(scalTmp, n, 0.9f) * 1.2f : BICEP_K;
   k = k < 1.0f ? 1.0f : (k > 8.0f ? 8.0f : k);
 
-  // Relative scores per step: 0 still, 1 hand only, 2 whole arm.
+  // Relative scores per step: still, hand only, whole arm.
   float* rs = scalTmp;
   float* rh = scalTmp + SCAL_N;
   float* ra = scalTmp + 2 * SCAL_N;
-  for (int i = 0; i < SCAL_N; i++) {
-    rs[i] = scalHand[0][i] - k * scalBicep[0][i];
-    rh[i] = scalHand[1][i] - k * scalBicep[1][i];
-    ra[i] = scalHand[2][i] - k * scalBicep[2][i];
-  }
+  for (int i = 0; i < ns; i++) rs[i] = scalHand[0][i] - k * scalBicep[0][i];
+  for (int i = 0; i < nh; i++) rh[i] = scalHand[1][i] - k * scalBicep[1][i];
+  for (int i = 0; i < na; i++) ra[i] = scalHand[2][i] - k * scalBicep[2][i];
   static float sorted[SCAL_N];             // percentile() reorders, so work on a copy
-  memcpy(sorted, rs, sizeof sorted);
-  float low = percentile(sorted, SCAL_N, 0.95f);
-  memcpy(sorted, ra, sizeof sorted);
-  float lowArm = percentile(sorted, SCAL_N, 0.95f);
-  if (lowArm > low) low = lowArm;
-  memcpy(sorted, rh, sizeof sorted);
-  float high = percentile(sorted, SCAL_N, 0.3f);
+  float low = 0.05f;                       // the highest "not shaking" level seen
+  if (ns >= ENOUGH) {
+    memcpy(sorted, rs, ns * sizeof(float));
+    low = percentile(sorted, ns, 0.95f);
+  }
+  if (na >= ENOUGH) {
+    memcpy(sorted, ra, na * sizeof(float));
+    float lowArm = percentile(sorted, na, 0.95f);
+    if (lowArm > low) low = lowArm;
+  }
+  memcpy(sorted, rh, nh * sizeof(float));
+  float high = percentile(sorted, nh, 0.3f);   // most hand shaking is above this
+  float mid = percentile(sorted, nh, 0.5f);
 
   float on, off;
   if (high - low >= 0.1f) {                // clear gap: aim between the two
     on = low + 0.5f * (high - low);
     off = low + 0.25f * (high - low);
+  } else if (mid > low) {                  // overlap: still catch the stronger half
+    on = 0.5f * (low + mid);
+    off = low;
   } else {                                 // poor: just above the still/arm level
     on = low + 0.05f;
     off = low + 0.02f;
@@ -383,25 +399,28 @@ static void finishShakeCal() {
   prefs.putFloat("off", off);
   prefs.end();
 
-  int caught = (int)(100 * fractionAbove(rh, SCAL_N, on) + 0.5f);
-  int armOk = (int)(100 * (1 - fractionAbove(ra, SCAL_N, on)) + 0.5f);
-  int stillOk = (int)(100 * (1 - fractionAbove(rs, SCAL_N, on)) + 0.5f);
+  int caught = (int)(100 * fractionAbove(rh, nh, on) + 0.5f);
+  int armOk = na ? (int)(100 * (1 - fractionAbove(ra, na, on)) + 0.5f) : 0;
+  int stillOk = ns ? (int)(100 * (1 - fractionAbove(rs, ns, on)) + 0.5f) : 0;
   int worst = caught < armOk ? caught : armOk;
   if (stillOk < worst) worst = stillOk;
   const char* rating = worst >= 85 ? "good" : worst >= 60 ? "fair" : "poor, press s to try again";
   say("# shake calibrated (%s): catches %d%% of hand shaking, ignores %d%% of arm shaking and %d%% of keeping still",
       rating, caught, armOk, stillOk);
   say("# shake settings saved: bicepK %.1f, on %.2f, off %.2f", k, on, off);
-  if (scalMissing) say("# an IMU dropped out during calibration: check the wires and press s again");
+  if (scalMissing) say("# an IMU dropped out during calibration: those moments were left out. Check the wires");
 }
 
 // Feeds one 100 Hz pair of shake scores into the shake calibration.
 static void shakeCalStep(float h, float b) {
   if (!hand.ok || !bicep.ok) scalMissing = true;
   int step = scal - SC_STILL;
-  if (scalCount >= SCAL_SKIP) {
-    scalHand[step][scalCount - SCAL_SKIP] = h;
-    scalBicep[step][scalCount - SCAL_SKIP] = b;
+  // Only moments with both IMUs connected count: a missing sensor reads 0, which
+  // would look like a perfectly still arm.
+  if (scalCount >= SCAL_SKIP && hand.ok && bicep.ok) {
+    scalHand[step][scalN[step]] = h;
+    scalBicep[step][scalN[step]] = b;
+    scalN[step]++;
   }
   if (++scalCount < SCAL_LINES) {
     if (scalCount % 100 == 0) say("# %d s left", (SCAL_LINES - scalCount) / 100);
