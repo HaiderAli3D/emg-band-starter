@@ -113,7 +113,7 @@ static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));   /
 
 static const int SDA_PIN = D4;             // GPIO5
 static const int SCL_PIN = D5;             // GPIO6
-static const uint32_t I2C_HZ = 400000;     // 2 sensors read in under 1 ms at 100 Hz
+static const uint32_t I2C_HZ = 100000;     // slow and safe for the long bicep cable (about 3 ms per line)
 static const uint8_t HAND_ADDR = 0x68;     // AD0 unconnected (swap these two if
 static const uint8_t BICEP_ADDR = 0x69;    // AD0 bridged to VCC  the plot shows it backwards)
 static const float SHAKE_ON = 0.50f;       // relative score to turn shake ON...
@@ -313,8 +313,10 @@ static void onLine(const float* volts) {
   hand.update(nowMs);
   bicep.update(nowMs);
   float relative = hand.shake() - BICEP_K * bicep.shake();
-  bool shakeChanged = hand.ok && shake.update(relative, nowMs);
-  if (!hand.ok && shake.on) {
+  // Without the bicep we can't tell hand shaking from arm shaking, so no shake.
+  bool both = hand.ok && bicep.ok;
+  bool shakeChanged = both && shake.update(relative, nowMs);
+  if (!both && shake.on) {
     shake.reset();
     shakeChanged = true;
   }
