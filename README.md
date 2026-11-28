@@ -191,6 +191,8 @@ ring pinches apart and shows how likely each one is.
 python tools/pinch.py
 ```
 
+Or double-click `Open Sensor Windows.bat` in this folder.
+
 Close plot.py first (only one program can have the port); pinch.py opens the same
 line graphs in a second window. Then click the pinch window,
 press **g** and follow the big prompts (about 80 s): relax, then thumb to index,
