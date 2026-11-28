@@ -38,9 +38,10 @@ KNOWN_VIDS = (0x303A, 0x2886, 0x2341, 0x1A86)   # Espressif, Seeed, Arduino, CH3
 
 def find_port():
     ports = [p for p in list_ports.comports() if p.vid is not None]
-    for p in ports:
-        if p.vid in KNOWN_VIDS:
-            return p.device
+    for vid in KNOWN_VIDS:                  # in this order: the XIAO's Espressif chip first
+        for p in ports:
+            if p.vid == vid:
+                return p.device
     if len(ports) == 1:
         return ports[0].device
     names = ", ".join(p.device for p in ports) or "none"
