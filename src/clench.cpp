@@ -346,12 +346,27 @@ static void finishShakeCal() {
     return;
   }
 
-  // bicepK: how much more the hand moves than the bicep when the whole arm shakes.
-  int n = 0;
-  for (int i = 0; i < na; i++)
-    if (scalBicep[2][i] > 0.08f) scalTmp[n++] = scalHand[2][i] / scalBicep[2][i];
-  float k = n >= 20 ? percentile(scalTmp, n, 0.9f) * 1.2f : BICEP_K;
-  k = k < 1.0f ? 1.0f : (k > 8.0f ? 8.0f : k);
+  // bicepK: try 0.5 to 8 and keep the one that catches the most hand shaking
+  // while ignoring 95% of keeping still and of whole-arm shaking.
+  static float sorted[SCAL_N];             // percentile() reorders, so work on a copy
+  float k = BICEP_K;
+  float bestCaught = -1;
+  for (float tryK = 0.5f; tryK <= 8.01f; tryK += 0.5f) {
+    float lowK = 0.05f;
+    for (int st = 0; st < 3; st += 2) {    // still (0) and whole arm (2)
+      if (scalN[st] < ENOUGH) continue;
+      for (int i = 0; i < scalN[st]; i++) sorted[i] = scalHand[st][i] - tryK * scalBicep[st][i];
+      float p = percentile(sorted, scalN[st], 0.95f);
+      if (p > lowK) lowK = p;
+    }
+    int above = 0;
+    for (int i = 0; i < nh; i++) above += scalHand[1][i] - tryK * scalBicep[1][i] > lowK;
+    float caught = (float)above / nh;
+    if (caught > bestCaught + 0.02f) {     // prefer the smaller K unless clearly better
+      bestCaught = caught;
+      k = tryK;
+    }
+  }
 
   // Relative scores per step: still, hand only, whole arm.
   float* rs = scalTmp;
@@ -360,7 +375,6 @@ static void finishShakeCal() {
   for (int i = 0; i < ns; i++) rs[i] = scalHand[0][i] - k * scalBicep[0][i];
   for (int i = 0; i < nh; i++) rh[i] = scalHand[1][i] - k * scalBicep[1][i];
   for (int i = 0; i < na; i++) ra[i] = scalHand[2][i] - k * scalBicep[2][i];
-  static float sorted[SCAL_N];             // percentile() reorders, so work on a copy
   float low = 0.05f;                       // the highest "not shaking" level seen
   if (ns >= ENOUGH) {
     memcpy(sorted, rs, ns * sizeof(float));
