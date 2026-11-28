@@ -7,3 +7,5 @@ pinch_model.json
 pinch_data.json
 *.d
 .env
+arm_calibration/
+arm_motion.json

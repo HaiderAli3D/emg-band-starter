@@ -126,6 +126,7 @@ static const float BICEP_K = 2.0f;         // until calibrated
 static const float GYRO_PER_G = 200.0f;    // deg/s that count as much as 1 g
 static const float SLOW = 0.02f;           // high-pass: removes movement slower than about 0.3 Hz
 static const float FAST = 0.05f;           // RMS smoothing, about 0.2 s
+static const float GRAV = 0.15f;           // gravity smoothing, about 70 ms
 
 struct Imu {
   const char* name;
@@ -135,6 +136,7 @@ struct Imu {
   bool primed = false;
   float slow[6] = {0, 0, 0, 0, 0, 0};      // slow average of each axis
   float energy = 0;                        // running mean square of the fast part
+  float grav[3] = {0, 0, 0};               // smoothed accelerometer: which way is down
 
   float shake() const { return sqrtf(energy); }
 
@@ -191,6 +193,9 @@ struct Imu {
       say("# %s IMU (0x%02X): lost, check its wires", name, addr);
       return;
     }
+    // Gravity direction in g (accelerometer smoothed over about 70 ms): tools/arm.py
+    // turns it into arm angles.
+    for (int i = 0; i < 3; i++) grav[i] += primed ? GRAV * (v[i] - grav[i]) : v[i] - grav[i];
     float sum = 0;
     for (int i = 0; i < 6; i++) {
       float x = i < 3 ? v[i] : v[i] / GYRO_PER_G;
@@ -487,14 +492,17 @@ static void onLine(const float* volts) {
     shakeChanged = true;
   }
 
-  // emg1..N, level1..N, then the motion scores, clench, shake and top.
-  // Each piece is under 20 bytes.
-  char buf[96 + NCH * 40];
+  // emg1..N, level1..N, then the motion scores, gravity directions (hg = hand,
+  // bg = bicep), clench, shake and top. Each piece is under 20 bytes.
+  char buf[200 + NCH * 40];
   int n = 0;
   for (int i = 0; i < NCH; i++) n += snprintf(buf + n, sizeof buf - n, "emg%d:%.3f,", i + 1, volts[i]);
   for (int i = 0; i < NCH; i++) n += snprintf(buf + n, sizeof buf - n, "level%d:%.2f,", i + 1, levels[i]);
-  n += snprintf(buf + n, sizeof buf - n, "hand:%.2f,bicep:%.2f,clench:%d,shake:%d,top:%.2f\n",
-                hand.shake(), bicep.shake(), clench.on ? 1 : 0, shake.on ? 1 : 0, TOP_V);
+  n += snprintf(buf + n, sizeof buf - n, "hand:%.2f,bicep:%.2f,", hand.shake(), bicep.shake());
+  n += snprintf(buf + n, sizeof buf - n, "hgx:%.2f,hgy:%.2f,hgz:%.2f,bgx:%.2f,bgy:%.2f,bgz:%.2f,",
+                hand.grav[0], hand.grav[1], hand.grav[2], bicep.grav[0], bicep.grav[1], bicep.grav[2]);
+  n += snprintf(buf + n, sizeof buf - n, "clench:%d,shake:%d,top:%.2f\n",
+                clench.on ? 1 : 0, shake.on ? 1 : 0, TOP_V);
   if (n > (int)sizeof buf - 1) n = (int)sizeof buf - 1;
   sendLine(buf, n);
   if (changed) say("# clench %s t=%lu", clench.on ? "ON" : "OFF", (unsigned long)nowMs);

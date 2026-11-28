@@ -29,6 +29,7 @@ from serial.tools import list_ports
 WINDOW_S = 10                       # seconds of history on screen
 PEAK_S = 2                          # the "peak" readout looks back this far
 GUIDES = ("target", "top")          # drawn as dashed lines, not as their own strip
+HIDDEN = ("hg", "bg")               # gravity directions for tools/arm.py: recorded, not drawn
 FLAGS = ("clench", "shake")         # 0/1 signals: drawn as a thin on/off strip
 MOTION = ("hand", "bicep")          # shake scores: autoscaled, no units
 LEVEL_PREFIX = "level"              # 0..1 signals: own 0..1 axis, no volts
@@ -160,7 +161,7 @@ def build_figure(reader):
     import matplotlib.pyplot as plt
 
     data, guides = reader.snapshot()
-    names = list(data)
+    names = [n for n in data if not n.startswith(HIDDEN)]
     top = guides.get("top")
     target = guides.get("target")
 
