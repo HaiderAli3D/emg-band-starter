@@ -12,8 +12,11 @@ D3, back of the forearm).
 
 A second window shows the live line graphs, the same as plot.py.
 
-Press g in the window to calibrate (about 50 s): relax, then pinch thumb to
-index, middle and ring finger, 3 s each, three times through. Made a mistake?
+Press g in the window to calibrate (about 80 s): relax, then pinch thumb to
+index, middle and ring finger, make a fist and spread the hand wide, 3 s each,
+three times through. The fist and the spread are gestures of their own, and they
+also set each sensor's 100% mark (fist for the flexors, spread for the extensor),
+so every pinch is measured against your real maximum. Made a mistake?
 Press g again to start over, or Esc to cancel and keep the previous calibration.
 Calibration always produces a model, even a poor one; the quality score says how
 far to trust it.
@@ -47,7 +50,8 @@ import numpy as np
 
 from plot import COMMAND_KEYS, Reader, build_figure, find_port, unbind_keys   # same folder
 
-GESTURES = ["index", "middle", "ring"]
+PINCHES = ["index", "middle", "ring"]   # thumb to this finger
+GESTURES = PINCHES + ["fist", "spread"]
 CLASSES = ["rest"] + GESTURES
 HOLD_S = 3.0           # each pinch is held this long
 RELAX_S = 2.0          # relax between pinches (these samples teach "rest")
@@ -69,11 +73,16 @@ DATA_FILE = "pinch_data.json"
 # ---- Features --------------------------------------------------------------------
 
 def norm_params(chunks):
-    """Each sensor's rest level and strong-pinch level, from calibration chunks."""
+    """Each sensor's rest level (0) and its 100% mark, from calibration chunks.
+    The 100% mark is the strongest of fist and spread on that sensor (the fist
+    for the flexors, the spread for the extensor), or the 95th percentile of
+    everything if neither was recorded."""
     allx = np.vstack([x for _, _, x in chunks])
     rest = [x for c, _, x in chunks if c == "rest"]
     base = np.median(np.vstack(rest), 0) if rest else np.percentile(allx, 10, 0)
-    scale = np.maximum(np.percentile(allx, 95, 0) - base, 0.05)
+    full = [x for c, _, x in chunks if c in ("fist", "spread")]
+    top = np.percentile(np.vstack(full), 90, 0) if full else np.percentile(allx, 95, 0)
+    scale = np.maximum(top - base, 0.05)
     return {"base": base.tolist(), "scale": scale.tolist()}
 
 
@@ -260,7 +269,7 @@ def train(chunks, channels, log=print):
     model = fit(kind, X, y)
     mu, W = projection(X, y)
     step = max(1, len(X) // 1500)
-    return {"channels": channels, "feature": feat, "kind": kind, "norm": norm, "model": model,
+    return {"channels": channels, "classes_all": CLASSES, "feature": feat, "kind": kind, "norm": norm, "model": model,
             "temp": temp, "quality": quality, "recall": recall,
             "confused": list(worst) if worst else None,
             "missing": [c for c in CLASSES if c not in set(y)],
@@ -323,7 +332,9 @@ class Calibration:
             nxt = next((s[0] for s in self.steps[self.index + 1:] if s[0] != "rest"), None)
             then = f"   next: {nxt.upper()}" if nxt else ""
             return f"RELAX your hand   {left:.1f} s   ({step}){then}"
-        return f"PINCH thumb + {cls.upper()} finger, firm and steady   {left:.1f} s   ({step})"
+        what = {"fist": "Make a FIST, firm", "spread": "SPREAD your fingers wide"}.get(
+            cls, f"PINCH thumb + {cls.upper()} finger, firm")
+        return f"{what} and steady   {left:.1f} s   ({step})"
 
     def tick(self, now, samples_between):
         """Returns True when the whole calibration is finished."""
@@ -384,7 +395,8 @@ def load_model(path, channels):
             model = json.load(f)
     except (OSError, ValueError):
         return None
-    if model.get("channels") != channels or model.get("feature") is None:
+    if (model.get("channels") != channels or model.get("feature") is None
+            or set(model.get("classes_all", [])) != set(CLASSES)):
         print(f"{path} was made for other sensors or an older version: press g to recalibrate.")
         return None
     return model
@@ -395,7 +407,7 @@ def run(reader, channels, args):
     from matplotlib.animation import FuncAnimation
 
     unbind_keys(plt, "g" + COMMAND_KEYS)               # g calibrates here; c and s go to the board
-    colors = dict(zip(CLASSES, ["tab:gray", "tab:blue", "tab:orange", "tab:green"]))
+    colors = dict(zip(CLASSES, ["tab:gray", "tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple"]))
 
     fig = plt.figure(figsize=(11, 6.3))
     grid = fig.add_gridspec(2, 2, height_ratios=[0.28, 1], width_ratios=[1, 1])
@@ -412,7 +424,7 @@ def run(reader, channels, args):
     labels = [bars_ax.text(1, i, "", va="center", fontsize=11) for i in range(len(CLASSES))]
     bars_ax.set_xlim(0, 100)
     bars_ax.set_xlabel("how likely, %")
-    bars_ax.set_title("Which pinch is it?", loc="left")
+    bars_ax.set_title("Which gesture is it?", loc="left")
 
     cloud_ax = fig.add_subplot(grid[1, 1])
     cloud_ax.set_title("Calibration clouds, best 2D view; black dot = now", loc="left", fontsize=10)
@@ -464,7 +476,7 @@ def run(reader, channels, args):
                 prompt.set_text(cal.prompt(now))
         model = state["model"]
         if not state["cal"]:
-            prompt.set_text("Press g to calibrate the pinches (about 50 s)" if not model
+            prompt.set_text("Press g to calibrate the gestures (about 80 s)" if not model
                             else "Pinch away.  Press g to recalibrate.")
         keys.set_text("Mistake? g = start over,  Esc = cancel" if state["cal"]
                       else "g = pinch calibration,  s = shake calibration")

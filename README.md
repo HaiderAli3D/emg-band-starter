@@ -193,8 +193,11 @@ python tools/pinch.py
 
 Close plot.py first (only one program can have the port); pinch.py opens the same
 line graphs in a second window. Then click the pinch window,
-press **g** and follow the big prompts (about 50 s): relax, then each pinch held
-for 3 s, three times through. Pinch firmly and the same way each time.
+press **g** and follow the big prompts (about 80 s): relax, then thumb to index,
+middle and ring, a fist and a wide spread, each held for 3 s, three times
+through. Do each one firmly and the same way each time. The fist and spread are
+gestures of their own and also set each sensor's 100% mark, so the pinches are
+measured against your real maximum.
 Got one wrong? Press **g** again to start over, or **Esc** to cancel and keep
 the previous calibration.
 
@@ -202,9 +205,9 @@ After calibrating it tries ten methods on your data (four ways of reading the
 sensors times three kinds of classifier) and keeps whichever does best on a round
 it did not learn from. The terminal lists them all. The window shows:
 
-- **Bars**: rest, index, middle and ring as percentages that add up to 100.
+- **Bars**: rest, index, middle, ring, fist and spread as percentages that add up to 100.
 - **Calibration quality**: how often the best method was right on a round it had
-  not learned from (guessing gets 25%). 85% or more is good; under 60% means the
+  not learned from (guessing gets 17%). 85% or more is good; under 60% means the
   percentages are rough. It also names the pair it mixes up most.
 - **Method and sensor value**: which method won, and how many points each sensor
   adds (the quality with that sensor left out). Use it to place electrodes.
